@@ -10,7 +10,6 @@ from hero_service import HeroService
 from keyboard import hero_selection_keyboard, main_menu_keyboard
 
 logger = logging.getLogger(__name__)
-CDN_BASE = "https://cdn.cloudflare.steamstatic.com"
 
 
 class DotaMetaBot:
@@ -36,11 +35,7 @@ class DotaMetaBot:
         if update.message:
             await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN, reply_markup=main_menu_keyboard())
         elif update.callback_query:
-            await update.callback_query.edit_message_text(
-                text,
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=main_menu_keyboard(),
-            )
+            await update.callback_query.edit_message_text(text, parse_mode=ParseMode.MARKDOWN, reply_markup=main_menu_keyboard())
 
     async def meta_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         output = self._build_meta_text()
@@ -51,17 +46,14 @@ class DotaMetaBot:
 
     def _build_meta_text(self) -> str:
         role_meta = self.hero_service.get_meta_by_role()
-        sections = ["*Current Meta Heroes by Role*"]
-
+        lines = ["*Current Meta Heroes by Role*"]
         for role, heroes in role_meta.items():
-            sections.append(f"\n*{role.upper()}*")
+            lines.append(f"\n*{role.upper()}*")
+            for idx, hero in enumerate(heroes, start=1):
+                lines.append(f"{idx}. {hero.hero_name} — {hero.win_rate:.1f}% ({hero.picks} picks)")
             if not heroes:
-                sections.append("No data.")
-                continue
-            for index, hero in enumerate(heroes, start=1):
-                sections.append(f"{index}. {hero.hero_name} — {hero.win_rate:.1f}% ({hero.picks} picks)")
-
-        return "\n".join(sections)
+                lines.append("No data.")
+        return "\n".join(lines)
 
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -74,14 +66,18 @@ class DotaMetaBot:
             return
         if data == "menu:main":
             await self._show_main_menu(update)
-        elif data == "menu:select_hero":
+            return
+        if data == "menu:select_hero":
             await self._show_hero_selection(query, 0)
-        elif data == "menu:meta":
+            return
+        if data == "menu:meta":
             await self.meta_command(update, context)
-        elif data.startswith("heroes_page:"):
-            await self._show_hero_selection(query, int(data.split(":")[1]))
-        elif data.startswith("hero:"):
-            await self._show_hero_builds(query, int(data.split(":")[1]))
+            return
+        if data.startswith("heroes_page:"):
+            await self._show_hero_selection(query, int(data.split(":", 1)[1]))
+            return
+        if data.startswith("hero:"):
+            await self._show_hero_builds(query, int(data.split(":", 1)[1]))
 
     async def _show_hero_selection(self, query, page: int) -> None:
         data = self.hero_service.assert_ready()
@@ -89,13 +85,17 @@ class DotaMetaBot:
 
         start = page * 12
         end = min(start + 12, len(data.heroes))
-        icon_lines = []
-        for hero in data.heroes[start:end]:
-            if hero.get("icon"):
-                icon_lines.append(f"• [{hero['localized_name']}]({CDN_BASE}{hero['icon']})")
+        page_heroes = data.heroes[start:end]
 
-        text = "*Select a hero*\n\nHero icon links for this page:\n" + "\n".join(icon_lines)
-        await query.edit_message_text(text, parse_mode=ParseMode.MARKDOWN, reply_markup=keyboard)
+        text_lines = ["*Select a hero*", "", "Hero icon links for this page:"]
+        for hero in page_heroes:
+            icon = hero.get("icon")
+            if icon:
+                text_lines.append(f"• [{hero['localized_name']}]({icon})")
+            else:
+                text_lines.append(f"• {hero['localized_name']}")
+
+        await query.edit_message_text("\n".join(text_lines), parse_mode=ParseMode.MARKDOWN, reply_markup=keyboard)
 
     async def _show_hero_builds(self, query, hero_id: int) -> None:
         hero = self.hero_service.find_hero(hero_id)
@@ -103,18 +103,18 @@ class DotaMetaBot:
             await query.edit_message_text("Hero not found.")
             return
 
+        back = InlineKeyboardMarkup([[InlineKeyboardButton("⬅ Back to heroes", callback_data="menu:select_hero")]])
+
         try:
             builds = await self.hero_service.get_hero_builds(hero_id)
         except Exception:
-            logger.exception("Failed loading hero builds")
-            await query.edit_message_text("Error loading build data. Try again in a moment.")
+            logger.exception("Failed loading hero builds for %s", hero_id)
+            await query.edit_message_text("Error loading build data. Try again in a moment.", reply_markup=back)
             return
-
-        back = InlineKeyboardMarkup([[InlineKeyboardButton("⬅ Back to heroes", callback_data="menu:select_hero")]])
 
         if not builds:
             await query.edit_message_text(
-                f"Not enough match sample for full 6-slot builds for {hero['localized_name']}.",
+                f"Not enough full 6-slot build samples for {hero['localized_name']}.",
                 reply_markup=back,
             )
             return
@@ -123,9 +123,7 @@ class DotaMetaBot:
         lines = [f"*Top Builds for {hero['localized_name']}*"]
         for index, build in enumerate(builds, start=1):
             lines.append(f"\n*Build #{index}*")
-            for item_id in build.items:
-                item_name = data.items_by_id.get(item_id, {}).get("name", f"Item {item_id}")
-                lines.append(item_name)
+            lines.extend(data.items_by_id.get(item_id, {}).get("name", f"Item {item_id}") for item_id in build.items)
             lines.append(f"Winrate: {build.win_rate:.1f}%")
             lines.append(f"Pick rate: {build.pick_rate:.1f}%")
             lines.append(f"Matches: {build.matches}")
